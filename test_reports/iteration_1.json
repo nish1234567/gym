@@ -1,0 +1,34 @@
+{
+  "summary": "First-finish smoke tests for Iron Vault gym site. Backend (5/5) and Frontend (all critical flows) pass. Inquiry submission end-to-end works and persists to Mongo. Invalid-email case is caught by native HTML5 validation before Sonner toast fires; still blocks submission and displays a browser popover error — acceptable but note the toast branch for invalid email in InquiryForm.jsx never triggers.",
+  "tested_scope": ["backend", "frontend", "integration"],
+  "passed": [
+    "GET /api/ -> 200 {message:'Iron Vault Gym API', status:'online'}",
+    "POST /api/inquiries valid -> 201 with generated uuid id and ISO created_at",
+    "POST /api/inquiries invalid email -> 422 (EmailStr)",
+    "POST /api/inquiries missing/short fields -> 422 (name min_length 2, required fields)",
+    "GET /api/inquiries -> 200 list sorted desc by created_at, newly-created inquiry present",
+    "GET /api/facilities -> 6 facility entries returned",
+    "Frontend loads; hero-title renders 'Unlock your elite potential.' (uppercase via CSS)",
+    "All required sections present: facilities-section, classes-section, trainers-section, membership-section, testimonials-section, inquiry-section, site-footer",
+    "nav-cta-book scrolls to inquiry-section (bbox y=5370)",
+    "nav-link-facilities click works",
+    "Empty submit shows Sonner toast: 'Please enter your full name.'",
+    "Valid submit (name+email+phone+interest=tour) -> Sonner toast: 'Inquiry received. A coach will reach out within 24h.' and form fields clear",
+    "Shadcn Select opens and interest-option-tour is selectable",
+    "End-to-end integration: submitted inquiry persists (verified via GET /api/inquiries during backend test)"
+  ],
+  "failed": [
+    {
+      "area": "frontend/inquiry-form-invalid-email",
+      "issue": "Invalid email path relies on native HTML5 validation (input type=email) so the Sonner toast branch for 'valid email' never triggers. User still sees a browser popover blocking submit — functional but inconsistent with other client-side toast errors.",
+      "evidence": "Browser popover 'Please include an @ in the email address' shown; no Sonner toast fired for invalid email path.",
+      "priority": "LOW"
+    }
+  ],
+  "action_items": [
+    "Optional: change email input type to 'text' or add noValidate on form to let the JS regex + Sonner toast handle invalid-email UX consistently (low priority, current UX still prevents bad data)."
+  ],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "retest_needed": false,
+  "full_testing_deferred": true
+}
