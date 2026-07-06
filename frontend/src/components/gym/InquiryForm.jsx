@@ -29,7 +29,7 @@ const INTERESTS = [
 const inputCls =
   "rounded-none bg-[#0d0d0d] border-zinc-800 text-white placeholder:text-zinc-600 focus-visible:ring-1 focus-visible:ring-[#FF3B30] focus-visible:ring-offset-0 h-12";
 
-export default function InquiryForm() {
+export default function InquiryForm({ settings = {} }) {
   const [form, setForm] = useState({
     name: "",
     email: "",
@@ -107,10 +107,10 @@ export default function InquiryForm() {
             </p>
 
             <div className="mt-10 space-y-6">
-              <InfoRow k="Location" v="42 Warehouse Rd, Cross District" />
-              <InfoRow k="Hours" v="Mon–Sun · 05:00 → 23:00" />
-              <InfoRow k="Phone" v="+1 (555) 010-0142" />
-              <InfoRow k="Email" v="hello@ironvault.gym" />
+              <InfoRow k="Location" v={`${settings.address_line1 || "42 Warehouse Rd"}, ${settings.address_line2 || "Cross District"}`} />
+              <InfoRow k="Hours" v={settings.hours_weekday || "Mon–Sun · 05:00 → 23:00"} />
+              <InfoRow k="Phone" v={settings.phone || "+1 (555) 010-0142"} />
+              <InfoRow k="Email" v={settings.email || "hello@ironvault.gym"} />
             </div>
           </div>
 

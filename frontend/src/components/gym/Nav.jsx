@@ -10,8 +10,9 @@ const links = [
   { href: "#inquiry", label: "Contact" },
 ];
 
-export default function Nav({ scrolled }) {
+export default function Nav({ scrolled, brand = "Iron Vault" }) {
   const [open, setOpen] = useState(false);
+  const brandUpper = brand.toUpperCase().replace(" ", "\u00A0");
 
   return (
     <header
@@ -32,7 +33,7 @@ export default function Nav({ scrolled }) {
             IV
           </span>
           <span className="font-display text-2xl tracking-wider text-white group-hover:text-[#FF3B30] transition">
-            IRON&nbsp;VAULT
+            {brandUpper}
           </span>
         </a>
 

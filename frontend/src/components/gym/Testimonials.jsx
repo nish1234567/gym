@@ -1,22 +1,4 @@
-const quotes = [
-  {
-    q: "Iron Vault ruined every other gym for me. The coaching is on another level — 6 months in and I hit a 180kg deadlift.",
-    n: "Priya S.",
-    r: "Member · 2 yrs",
-  },
-  {
-    q: "It's a real gym for people who actually train. No selfie stations, no fluff. Just plates, coaches, and pressure.",
-    n: "Andres L.",
-    r: "Member · 3 yrs",
-  },
-  {
-    q: "The recovery lounge alone is worth the membership. Sauna, cold plunge, boots — I've never felt better at 42.",
-    n: "Meera K.",
-    r: "Member · 1 yr",
-  },
-];
-
-export default function Testimonials() {
+export default function Testimonials({ items = [] }) {
   return (
     <section
       data-testid="testimonials-section"
@@ -37,30 +19,25 @@ export default function Testimonials() {
           </h2>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-0 border border-zinc-800">
-          {quotes.map((qq, i) => (
+        <div
+          className="grid grid-cols-1 gap-0 border border-zinc-800"
+          style={{ gridTemplateColumns: `repeat(auto-fit, minmax(320px, 1fr))` }}
+        >
+          {items.map((qq, i) => (
             <div
-              key={qq.n}
-              data-testid={`testimonial-${i}`}
+              key={qq.id}
+              data-testid={`testimonial-${qq.id}`}
               className={`p-8 lg:p-10 bg-[#0d0d0d] ${
                 i !== 0 ? "lg:border-l border-zinc-800" : ""
               } ${
-                i !== quotes.length - 1 ? "border-b lg:border-b-0 border-zinc-800" : ""
+                i !== items.length - 1 ? "border-b lg:border-b-0 border-zinc-800" : ""
               }`}
             >
-              <div className="font-display text-6xl text-[#FF3B30] leading-none">
-                &ldquo;
-              </div>
-              <p className="mt-4 text-lg text-zinc-200 leading-relaxed">
-                {qq.q}
-              </p>
+              <div className="font-display text-6xl text-[#FF3B30] leading-none">&ldquo;</div>
+              <p className="mt-4 text-lg text-zinc-200 leading-relaxed">{qq.quote}</p>
               <div className="mt-8 pt-6 border-t border-zinc-800">
-                <div className="font-display text-xl uppercase text-white leading-none">
-                  {qq.n}
-                </div>
-                <div className="mt-2 text-xs uppercase tracking-[0.25em] text-zinc-500">
-                  {qq.r}
-                </div>
+                <div className="font-display text-xl uppercase text-white leading-none">{qq.name}</div>
+                <div className="mt-2 text-xs uppercase tracking-[0.25em] text-zinc-500">{qq.role}</div>
               </div>
             </div>
           ))}

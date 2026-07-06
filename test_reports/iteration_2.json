@@ -1,0 +1,46 @@
+{
+  "summary": "Full backend + frontend testing for Iron Vault CMS + JWT auth feature. 23/23 pytest backend tests passing. Admin login (good/bad), admin RBAC nav, Trainers CRUD (add/edit/delete via UI), Settings page load, Inquiries page load, Superadmin Users list, and public site rendering all verified via Playwright. No critical issues.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "CORS middleware", "issue": "app.add_middleware CORS uses allow_origins='*' AND allow_credentials=True — browsers will reject credentialed requests when origin is wildcard. Currently frontend uses Bearer token in Authorization header (not cookies) so this doesn't break the app, but the httpOnly cookie set on login is effectively unusable cross-origin. Recommend narrowing CORS_ORIGINS to the frontend host in .env."},
+      {"endpoint": "startup handlers", "issue": "Uses deprecated @app.on_event('startup'/'shutdown'). FastAPI now recommends lifespan context managers."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "admin/ui.jsx Card", "issue": "Card component signature is `function Card({ children, className })` — it drops any additional props (including data-testid). As a result CrudList's `data-testid=\"{slug}-editor\"` never lands in the DOM, hurting test hooks. Fix: spread `...rest` onto the div.", "selector": "[data-testid='trainers-editor']", "priority": "LOW"},
+      {"component": "SettingsPage", "issue": "Setting form fields do not expose data-testid attributes for individual fields (e.g. brand_name, phone), making automated regression harder. Consider `data-testid=\"settings-field-{key}\"`.", "selector": "input[name='brand_name']", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "OPTIONAL/LOW: Fix Card component to spread additional props so data-testid on editor Card actually renders.",
+    "OPTIONAL/LOW: Add per-field data-testid on SettingsPage inputs for easier admin settings regression tests.",
+    "OPTIONAL: Tighten CORS_ORIGINS in backend/.env (currently '*') given allow_credentials=True.",
+    "OPTIONAL: Migrate deprecated FastAPI on_event startup/shutdown to lifespan handler."
+  ],
+  "critical_code_review_comments": [
+    "server.py is 737 lines — approaching the 700-line split threshold. Consider splitting into auth.py, media.py, content.py, seed.py modules for maintainability.",
+    "CORS allow_origins='*' combined with allow_credentials=True is invalid per CORS spec — browsers will reject. Safe today because the frontend uses Bearer tokens, but the cookie login path won't work for real cross-origin usage.",
+    "seed_users correctly refreshes the password if env changes (idempotent). Good.",
+    "_process_image correctly caps long side at 1920 and re-encodes JPEG/PNG/WEBP; verified via a 2500x2000 test image (width came back as 1920 and size shrank from ~35KB input to a smaller re-encoded file).",
+    "Path traversal guard on GET /api/media/{filename} is present (checks '..' and '/').",
+    "Consistent Bearer/cookie fallback in get_current_user — nice."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py (created — 23 pytest cases covering auth, public content, CMS CRUD, media optimisation, settings, superadmin users, inquiries)"
+  ],
+  "success_rate": {"backend": "100% (23/23)", "frontend": "100% (all critical admin+public flows)"},
+  "test_credentials": "superadmin@ironvault.gym / IronVault#Super2026 and admin@ironvault.gym / IronVault#Admin2026 (from /app/memory/test_credentials.md — both work).",
+  "seed_data_creation": "None persisted — every test cleans up its own TEST_ prefixed data.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend test file at /app/backend/tests/backend_test.py can be re-run as regression: `pytest /app/backend/tests/backend_test.py -v`. Uses REACT_APP_BACKEND_URL from frontend/.env. Note: Card component in /app/frontend/src/components/admin/ui.jsx does NOT spread props, so any data-testid passed to Card is dropped. Do not rely on `[data-testid='trainers-editor']` etc. — instead use the field testids like `trainers-field-name`. Settings page inputs are not testid-tagged individually. Frontend image upload was NOT end-to-end automated in Playwright (backend media flow verified via pytest instead as per instructions).",
+  "rca of the issue": "N/A — no bugs blocking. The two low-priority testability issues (Card not spreading props; Settings inputs missing testids) are minor DX improvements, not functional bugs."
+}

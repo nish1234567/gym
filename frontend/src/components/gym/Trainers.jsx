@@ -1,31 +1,6 @@
-const trainers = [
-  {
-    name: "Marcus Vale",
-    role: "Head Strength Coach",
-    creds: "CSCS · 12 yr",
-    img: "https://images.pexels.com/photos/3912944/pexels-photo-3912944.jpeg",
-  },
-  {
-    name: "Ines Kovač",
-    role: "Conditioning Lead",
-    creds: "NASM · 9 yr",
-    img: "https://images.pexels.com/photos/10960029/pexels-photo-10960029.jpeg",
-  },
-  {
-    name: "David Otieno",
-    role: "Boxing & Combat",
-    creds: "Pro · 15 yr",
-    img: "https://images.pexels.com/photos/4753996/pexels-photo-4753996.jpeg",
-  },
-  {
-    name: "Sana Ahmed",
-    role: "Mobility & Yoga",
-    creds: "E-RYT 500",
-    img: "https://images.pexels.com/photos/3822621/pexels-photo-3822621.jpeg",
-  },
-];
+import { mediaUrl } from "@/lib/api";
 
-export default function Trainers() {
+export default function Trainers({ items = [] }) {
   return (
     <section
       id="trainers"
@@ -48,36 +23,33 @@ export default function Trainers() {
             </h2>
           </div>
           <p className="text-zinc-400 max-w-md leading-relaxed">
-            Not influencers with a laptop. Certified coaches with decades of
-            competitive and rehab experience under real barbells.
+            Not influencers with a laptop. Certified coaches with decades of competitive and rehab experience under real barbells.
           </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 lg:gap-6">
-          {trainers.map((t) => (
+          {items.map((t) => (
             <div
-              key={t.name}
-              data-testid={`trainer-card-${t.name.split(" ")[0].toLowerCase()}`}
+              key={t.id}
+              data-testid={`trainer-card-${t.id}`}
               className="trainer-card border border-zinc-800 bg-[#0d0d0d] group"
             >
               <div className="relative aspect-[3/4] overflow-hidden">
-                <img
-                  src={t.img}
-                  alt={t.name}
-                  className="trainer-img absolute inset-0 w-full h-full object-cover"
-                />
+                {t.image_url && (
+                  <img
+                    src={mediaUrl(t.image_url)}
+                    alt={t.name}
+                    className="trainer-img absolute inset-0 w-full h-full object-cover"
+                  />
+                )}
                 <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
                 <div className="absolute top-4 left-4 text-[10px] uppercase tracking-[0.35em] text-[#FF3B30] font-bold">
-                  {t.creds}
+                  {t.credentials}
                 </div>
               </div>
               <div className="p-5 border-t border-zinc-800">
-                <div className="font-display text-2xl uppercase text-white leading-none">
-                  {t.name}
-                </div>
-                <div className="mt-2 text-xs uppercase tracking-[0.25em] text-zinc-500">
-                  {t.role}
-                </div>
+                <div className="font-display text-2xl uppercase text-white leading-none">{t.name}</div>
+                <div className="mt-2 text-xs uppercase tracking-[0.25em] text-zinc-500">{t.role}</div>
               </div>
             </div>
           ))}
