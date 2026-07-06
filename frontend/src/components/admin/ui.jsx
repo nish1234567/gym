@@ -74,8 +74,8 @@ export function GhostButton({ children, onClick, disabled, testid, type = "butto
   );
 }
 
-export function Card({ children, className = "" }) {
+export function Card({ children, className = "", ...rest }) {
   return (
-    <div className={`border border-zinc-800 bg-[#0d0d0d] p-6 ${className}`}>{children}</div>
+    <div className={`border border-zinc-800 bg-[#0d0d0d] p-6 ${className}`} {...rest}>{children}</div>
   );
 }

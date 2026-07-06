@@ -1,57 +1,54 @@
 # Iron Vault Gym — Product Requirements Document
 
 ## Original Problem Statement
-> Create a GYM website — where users can see the gym facility and book an inquiry.
+> Create a GYM website — visitors browse the facility & book inquiries. Gym admin can update all content (pricing, trainers, images, address, etc.) via an admin panel.
 
-## Product
-A tactical, dark-themed marketing website for **Iron Vault**, an elite fitness facility. Visitors browse facilities, classes, trainers, and membership tiers, then book an inquiry (facility tour / trial class / membership call).
+## Stack
+- **Backend**: FastAPI + MongoDB (Motor) + JWT (PyJWT + bcrypt) + Pillow (image optimisation)
+- **Frontend**: React 19 + Tailwind + Shadcn UI + Sonner (toasts) + React Router
 
-## Architecture
-- **Frontend**: React 19, Tailwind + Shadcn UI, Sonner toasts, React Router. Single-page marketing site at `/`.
-- **Backend**: FastAPI (`/api` router) + Motor (MongoDB), Pydantic v2 with EmailStr validation.
-- **Storage**: MongoDB (`inquiries` collection).
+## Roles
+- **Superadmin** — system owner. Manages admin users. Full content access.
+- **Admin** — gym client. Manages content only (no user management).
 
-## User Personas
-1. **Prospective member** — browses facility, checks classes/trainers/pricing, books a walk-through.
-2. **Curious visitor** — wants a tour before joining, submits a low-commitment inquiry.
-3. **Existing lead** — returns to confirm hours/location/contact info.
+## Public site (`/`)
+- Hero, marquee, facilities (tetris grid), classes, trainers, membership tiers, testimonials, inquiry form, footer.
+- All content fetched from `/api/content/all` (fallback to static defaults during load).
 
-## Core Requirements (static)
-- Bold, high-energy dark aesthetic (Bebas Neue + Outfit fonts, #FF3B30 accent).
-- All interactive elements carry `data-testid` attributes.
-- Inquiry stored server-side; validated on both client and server (EmailStr, min-length).
+## Admin panel (`/admin/login`, `/admin`)
+- Dashboard with counts (leads, media, tiers, trainers, etc.)
+- Site Settings — brand, hero copy + image, stats, contact block, hours, footer tagline
+- CRUD for Facilities / Classes / Trainers / Tiers / Testimonials
+- Media library — upload / list / delete (auto-optimised via Pillow to max 1920px, JPEG 88%)
+- Inquiries inbox — status (new/contacted/booked/closed) + delete
+- Users (superadmin only) — create/delete admins
 
-## What's Been Implemented (2026-07-06)
-- Hero with tactical dark overlay + stats strip.
-- Marquee strip.
-- Facilities tetris/bento grid (6 zones).
-- Weekly classes list with featured image.
-- Trainer grid with grayscale-to-color hover.
-- 3-tier membership pricing (Essential / Elite / Signature).
-- Member testimonials.
-- Inquiry form: name / email / phone / interest (Shadcn Select) / preferred date (Shadcn Calendar+Popover) / message → POSTs to `/api/inquiries`.
-- Footer with contact, hours, social links.
-- Backend endpoints: `GET /api/`, `POST /api/inquiries`, `GET /api/inquiries`, `GET /api/facilities`.
-- 100% pass on backend + frontend testing (iteration_1).
+## Implemented (2026-07-06)
+- Iteration 1 (MVP marketing site): hero → footer with static content, MongoDB-backed inquiry form.
+- Iteration 2 (CMS + auth): JWT-based two-role auth (superadmin/admin) seeded from env; Pillow image upload with EXIF handling, resize, quality; generic CRUD factory for content collections; media library; role-gated user management; seed_content bootstrapping.
+- Public site refactored to consume `/api/content/all`.
+- **Testing: 100% pass** backend (23 pytest cases) + frontend critical flows.
 
-## Prioritized Backlog
+## Credentials (seeded from `/app/backend/.env`)
+- Superadmin: `superadmin@ironvault.gym / IronVault#Super2026`
+- Admin: `admin@ironvault.gym / IronVault#Admin2026`
+- Full list at `/app/memory/test_credentials.md`.
+
+## Backlog
 
 ### P1 — Owner value
-- Admin dashboard to view + status-track inquiries (new / contacted / booked).
-- Email notification to gym staff on new inquiry (Resend integration).
-- Auto-reply confirmation email to inquirer.
+- Email notifications on new inquiry (Resend) + auto-reply to inquirer
+- Change-password self-service for admins
+- Reorder items via drag-and-drop (currently manual `order` number)
 
 ### P2 — Growth
-- Image gallery / lightbox for facility photos.
-- Blog / training tips section.
-- Google Maps embed for location.
-- Newsletter capture (Resend audience).
-- Stripe payments for membership signup.
+- Image gallery / lightbox for facility photos
+- Google Maps embed on contact block
+- Stripe payments for membership signup
+- Newsletter capture
 
-### P3 — Nice-to-have
-- Live class schedule with real week-view calendar and booking.
-- Member login area (Emergent Google Auth).
-- Multi-location support.
-
-## Deferred / Notes
-- Invalid-email UX currently uses native HTML5 popover (Sonner branch unreachable). Low-prio UX consistency fix.
+### P3 — Refinements (noted from iter_2)
+- Tighten CORS_ORIGINS in .env (currently "*"; safe today because Bearer auth is used)
+- Split server.py (737 LOC) into `auth.py / media.py / content.py / seed.py`
+- Migrate deprecated `@app.on_event` → FastAPI lifespan handler
+- Add per-field `data-testid` on SettingsPage inputs
