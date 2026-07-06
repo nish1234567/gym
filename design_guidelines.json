@@ -1,0 +1,126 @@
+{
+  "theme": "DARK",
+  "archetype": "2 (Performance Pro)",
+  "emotional_tone": "Intense, disciplined, elite, high-energy, tactical.",
+  "typography": {
+    "heading_font": "Bebas Neue",
+    "body_font": "Outfit",
+    "rules": {
+      "headings": "Uppercase, tracking-tighter, extremely bold. Use leading-none.",
+      "body": "Clean, highly legible with tracking-wide. leading-relaxed.",
+      "hierarchy": {
+        "h1": "text-5xl sm:text-6xl lg:text-7xl font-black uppercase tracking-tighter",
+        "h2": "text-4xl sm:text-5xl lg:text-6xl font-black uppercase tracking-tight",
+        "h3": "text-2xl sm:text-3xl font-bold uppercase",
+        "body": "text-base text-zinc-400",
+        "accent": "text-sm uppercase tracking-[0.2em] text-red-500 font-bold"
+      }
+    }
+  },
+  "colors": {
+    "background": "#0A0A0A",
+    "surface": "#141414",
+    "border": "#27272A",
+    "text_primary": "#FFFFFF",
+    "text_secondary": "#A1A1AA",
+    "accent": "#FF3B30",
+    "accent_hover": "#D32F2F",
+    "rules": "Avoid vibrating lime. Anchor in deep obsidian. Use Pure White for clarity and Electric Blaze for kinetic trigger."
+  },
+  "layout_and_spacing": {
+    "general": "Generous spacing (py-24, py-32) for sections. Elements need to breathe in a dark theme.",
+    "grid_system": "Use MODE A (Tetris Grid) for Gallery and Facilities. Use asymmetrical col-spans (col-span-12, col-span-8, col-span-4) with gap-8.",
+    "components": "Use pure HTML + Tailwind for structural blocks to prevent 'template' look. Use Shadcn for the Inquiry Form."
+  },
+  "surface_styles": {
+    "cards": "Flat solid surfaces (bg-[#141414]), sharp edges (rounded-none or max rounded-sm). 1px solid stroke (border-zinc-800). No soft shadows.",
+    "buttons": "High-saturation accent blocks. bg-[#FF3B30] text-white hover:bg-[#D32F2F]. Add 1px border for tactical look, uppercase text."
+  },
+  "sections": [
+    {
+      "name": "Hero",
+      "description": "High-impact visual. Full screen (min-h-screen). Text overlay with max bg-black/50 to let image shine. H1: 'UNLOCK YOUR ELITE POTENTIAL'. CTA: 'JOIN THE ELITE'."
+    },
+    {
+      "name": "Facilities Showcase",
+      "description": "Bento/Tetris grid of weights, cardio, and locker room. Asymmetrical images."
+    },
+    {
+      "name": "Classes & Programs",
+      "description": "List of classes with large typography. High-contrast images for Yoga and HIIT."
+    },
+    {
+      "name": "Trainer Profiles",
+      "description": "Grid of elite trainers with grayscale to color hover effects."
+    },
+    {
+      "name": "Membership Tiers",
+      "description": "Grid borders (The Technical Look). Exposed skeleton, borders between cards. Accent on 'Elite' tier."
+    },
+    {
+      "name": "Testimonials",
+      "description": "Minimal text layout with bold quotation marks, large text size for the quote."
+    },
+    {
+      "name": "Inquiry Booking Form",
+      "description": "Clean, functional form to book a visit. Built with Shadcn components inside a technical/brutalist container. Submits to MongoDB."
+    },
+    {
+      "name": "Footer",
+      "description": "Dark background. Large typography for brand name. Location, contact info, hours, and social links."
+    }
+  ],
+  "image_urls": {
+    "hero": [
+      {
+        "url": "https://images.pexels.com/photos/1552106/pexels-photo-1552106.jpeg",
+        "description": "Shirtless man performing a barbell squat, showcasing strength and fitness."
+      }
+    ],
+    "facilities": [
+      {
+        "url": "https://images.unsplash.com/photo-1672344048213-76b6e77304bd",
+        "description": "Heavy dumbbell in dark moody lighting. Weight zone."
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1770513649465-2c60c8039806",
+        "description": "Dark gym interior with exercise equipment visible. Cardio zone."
+      },
+      {
+        "url": "https://images.pexels.com/photos/4162587/pexels-photo-4162587.jpeg",
+        "description": "Clean, organized modern gym locker room."
+      }
+    ],
+    "classes": [
+      {
+        "url": "https://images.pexels.com/photos/3875503/pexels-photo-3875503.jpeg",
+        "description": "Yoga/Stretching class in moody dark atmosphere."
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1607962837359-5e7e89f86776",
+        "description": "HIIT high energy outdoor/indoor class."
+      }
+    ],
+    "trainers": [
+      {
+        "url": "https://images.pexels.com/photos/3912944/pexels-photo-3912944.jpeg",
+        "description": "Male gym trainer under vibrant neon lights."
+      },
+      {
+        "url": "https://images.pexels.com/photos/10960029/pexels-photo-10960029.jpeg",
+        "description": "Tattooed trainer adjusting wrist wraps."
+      }
+    ]
+  },
+  "testing": {
+    "rules": "All interactive and key informational elements MUST include a `data-testid` attribute. Convention: kebab-case, role-based. Example: `data-testid=\"inquiry-submit-button\"`"
+  },
+  "instructions_to_main_agent": [
+    "Install `@phosphor-icons/react` for sharp, tactical iconography.",
+    "Add `Bebas Neue` and `Outfit` via Google Fonts to index.html or global css.",
+    "Implement the 'Performance Pro' archetype. Avoid standard rounded borders, soft shadows, and glassmorphism. Use solid 1px borders, high-contrast, tactical look.",
+    "Ensure the hero image has a gradient or dark overlay (max bg-black/50) to make the text highly legible.",
+    "Build the inquiry form using Shadcn UI. Ensure input elements have data-testid attributes. Customize Shadcn inputs to match the dark tactical aesthetic.",
+    "In the facilities section, use a CSS grid with asymmetric column spans (e.g., col-span-8, col-span-4) for a 'Tetris' grid layout."
+  ]
+}
