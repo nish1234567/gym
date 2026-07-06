@@ -1,6 +1,7 @@
-"""Iron Vault Gym backend — full CMS + auth + inquiries.
+"""Iron Fit — Gym Management System backend.
 
-Roles: superadmin (system owner) creates admin users; admin manages content.
+Roles: owner (full access including user management), receptionist (all ops).
+Stack: FastAPI + MongoDB.
 """
 from dotenv import load_dotenv
 from pathlib import Path
@@ -9,65 +10,49 @@ ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
 import os
-import io
 import uuid
 import logging
-import secrets
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta, date
 from typing import List, Optional, Literal
 
 import bcrypt
 import jwt
-from PIL import Image
-from fastapi import (
-    FastAPI, APIRouter, HTTPException, Depends, Request, Response,
-    UploadFile, File, Form, status,
-)
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, ConfigDict, EmailStr
 
-
-# =========================================================
-# Configuration & singletons
-# =========================================================
-
+# ============ Config ============
 MONGO_URL = os.environ["MONGO_URL"]
 DB_NAME = os.environ["DB_NAME"]
-JWT_SECRET = os.environ.get("JWT_SECRET", secrets.token_hex(32))
+JWT_SECRET = os.environ.get("JWT_SECRET", "change-me")
 JWT_ALGORITHM = "HS256"
-ACCESS_TOKEN_MINUTES = 60 * 12  # 12h admin sessions
-MEDIA_DIR = Path(os.environ.get("MEDIA_DIR", str(ROOT_DIR / "uploads")))
-MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+ACCESS_TOKEN_MINUTES = 60 * 12
 
 client = AsyncIOMotorClient(MONGO_URL)
 db = client[DB_NAME]
 
-app = FastAPI(title="Iron Vault Gym API")
+app = FastAPI(title="Iron Fit Gym Management API")
 api = APIRouter(prefix="/api")
 
-logging.basicConfig(level=logging.INFO,
-                    format='%(asctime)s - %(levelname)s - %(message)s')
-log = logging.getLogger("ironvault")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
+log = logging.getLogger("ironfit")
 
 
-# =========================================================
-# Password / JWT helpers
-# =========================================================
+# ============ Utils ============
 
-def hash_password(pw: str) -> str:
+def hash_pw(pw: str) -> str:
     return bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()
 
 
-def verify_password(pw: str, hashed: str) -> bool:
+def verify_pw(pw: str, hashed: str) -> bool:
     try:
         return bcrypt.checkpw(pw.encode(), hashed.encode())
     except Exception:
         return False
 
 
-def create_access_token(user_id: str, role: str, email: str) -> str:
+def make_token(user_id: str, role: str, email: str) -> str:
     payload = {
         "sub": user_id, "role": role, "email": email,
         "exp": datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_MINUTES),
@@ -83,257 +68,134 @@ async def get_current_user(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="Not authenticated")
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        if payload.get("type") != "access":
-            raise HTTPException(status_code=401, detail="Invalid token")
-        user = await db.users.find_one({"id": payload["sub"]}, {"password_hash": 0, "_id": 0})
-        if not user:
-            raise HTTPException(status_code=401, detail="User no longer exists")
-        return user
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Session expired")
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Invalid token")
-
-
-async def require_admin(user: dict = Depends(get_current_user)) -> dict:
-    if user.get("role") not in ("admin", "superadmin"):
-        raise HTTPException(status_code=403, detail="Admin access required")
+    user = await db.users.find_one({"id": payload["sub"]}, {"password_hash": 0, "_id": 0})
+    if not user:
+        raise HTTPException(status_code=401, detail="User no longer exists")
     return user
 
 
-async def require_superadmin(user: dict = Depends(get_current_user)) -> dict:
-    if user.get("role") != "superadmin":
-        raise HTTPException(status_code=403, detail="Superadmin access required")
-    return user
+async def require_owner(u: dict = Depends(get_current_user)) -> dict:
+    if u.get("role") != "owner":
+        raise HTTPException(status_code=403, detail="Owner access required")
+    return u
 
 
-# =========================================================
-# Models
-# =========================================================
-
-Role = Literal["superadmin", "admin"]
+def today_utc() -> date:
+    return datetime.now(timezone.utc).date()
 
 
-class UserPublic(BaseModel):
-    id: str
-    email: EmailStr
-    name: str
-    role: Role
-    created_at: datetime
+def clean(doc):
+    if doc is None:
+        return doc
+    doc.pop("_id", None)
+    return doc
 
 
-class UserCreate(BaseModel):
-    email: EmailStr
-    password: str = Field(min_length=6, max_length=128)
-    name: str = Field(min_length=1, max_length=80)
-    role: Role = "admin"
+def iso(d):
+    if isinstance(d, datetime):
+        return d.astimezone(timezone.utc).isoformat() if d.tzinfo else d.replace(tzinfo=timezone.utc).isoformat()
+    return d
 
 
-class LoginPayload(BaseModel):
+# ============ Models ============
+Role = Literal["owner", "receptionist"]
+DurationType = Literal["monthly", "quarterly", "halfyearly", "yearly"]
+
+
+class LoginIn(BaseModel):
     email: EmailStr
     password: str
 
 
-class Media(BaseModel):
-    id: str
-    filename: str
-    mime: str
-    size_bytes: int
-    width: int
-    height: int
-    url: str
-    created_at: datetime
+class UserCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    email: EmailStr
+    password: str = Field(min_length=6, max_length=128)
+    role: Role = "receptionist"
 
 
-class Facility(BaseModel):
+class Plan(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     name: str
-    description: str
-    image_url: Optional[str] = None
-    order: int = 0
-    span: Optional[str] = None
-    tall: bool = False
+    duration_type: DurationType
+    duration_days: int
+    price: float
+    active: bool = True
 
 
-class ClassItem(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    number: str
-    name: str
-    schedule: str
-    duration: str
-    tag: str
-    order: int = 0
+class MemberIn(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+    phone: str = Field(min_length=6, max_length=25)
+    emergency_contact: Optional[str] = None
+    email: Optional[EmailStr] = None
+    gender: Optional[Literal["male", "female", "other"]] = None
+    dob: Optional[str] = None
+    height_cm: Optional[float] = None
+    weight_kg: Optional[float] = None
+    goal: Optional[str] = None
+    joining_date: str  # YYYY-MM-DD
+    plan_id: str
+    trainer_id: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class MemberUpdate(BaseModel):
+    name: Optional[str] = None
+    phone: Optional[str] = None
+    emergency_contact: Optional[str] = None
+    email: Optional[EmailStr] = None
+    gender: Optional[str] = None
+    dob: Optional[str] = None
+    height_cm: Optional[float] = None
+    weight_kg: Optional[float] = None
+    goal: Optional[str] = None
+    joining_date: Optional[str] = None
+    expiry_date: Optional[str] = None
+    plan_id: Optional[str] = None
+    trainer_id: Optional[str] = None
+    notes: Optional[str] = None
 
 
 class Trainer(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     name: str
-    role: str
-    credentials: str
-    image_url: Optional[str] = None
-    order: int = 0
+    phone: Optional[str] = None
+    email: Optional[EmailStr] = None
+    speciality: Optional[str] = None
+    joined_at: Optional[str] = None
+    active: bool = True
 
 
-class Tier(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    name: str
-    tag: str
-    price: str
-    perks: List[str] = []
-    highlight: bool = False
-    order: int = 0
+class AttendanceIn(BaseModel):
+    member_id: str
 
 
-class Testimonial(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    quote: str
-    name: str
-    role: str
-    order: int = 0
+class PaymentIn(BaseModel):
+    member_id: str
+    plan_id: str
+    amount: float
+    method: Literal["cash", "card", "upi", "bank", "other"] = "cash"
+    notes: Optional[str] = None
 
 
-class Settings(BaseModel):
-    """Single-doc site settings."""
-    brand_name: str = "Iron Vault"
-    hero_eyebrow: str = "Est. 2014 · Downtown Elite"
-    hero_title_1: str = "Unlock your"
-    hero_title_2: str = "elite"
-    hero_title_3: str = "potential."
-    hero_subtitle: str = (
-        "A tactical training facility built for people who don't do average. "
-        "Iron plates, cold plunges, real coaches — no mirrors-only fluff."
-    )
-    hero_image_url: str = (
-        "https://images.pexels.com/photos/1552106/pexels-photo-1552106.jpeg"
-        "?auto=compress&cs=tinysrgb&w=1920"
-    )
-    stat_area: str = "12,000"
-    stat_classes: str = "40+"
-    stat_coaches: str = "22"
-    stat_hours: str = "24/7"
-    address_line1: str = "42 Warehouse Rd"
-    address_line2: str = "Cross District"
-    phone: str = "+1 (555) 010-0142"
-    email: str = "hello@ironvault.gym"
-    hours_weekday: str = "Mon–Fri · 05:00 → 23:00"
-    hours_weekend: str = "Sat–Sun · 06:00 → 22:00"
-    footer_tagline: str = (
-        "A tactical training facility for people who take their strength seriously. "
-        "Est. 2014. Downtown District."
-    )
-
-
-class InquiryStatus(BaseModel):
-    status: Literal["new", "contacted", "booked", "closed"]
-
-
-class Inquiry(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    name: str
-    email: EmailStr
-    phone: str
-    interest: str
-    preferred_date: Optional[str] = None
-    message: Optional[str] = None
-    status: str = "new"
-    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-
-
-class InquiryCreate(BaseModel):
-    name: str = Field(min_length=2, max_length=80)
-    email: EmailStr
-    phone: str = Field(min_length=6, max_length=25)
-    interest: str = Field(min_length=2, max_length=40)
-    preferred_date: Optional[str] = Field(default=None, max_length=20)
-    message: Optional[str] = Field(default=None, max_length=1000)
-
-
-# =========================================================
-# Helpers
-# =========================================================
-
-def _clean(doc: dict) -> dict:
-    if doc is None:
-        return doc
-    doc.pop("_id", None)
-    for k, v in list(doc.items()):
-        if isinstance(v, datetime):
-            doc[k] = v.isoformat() if v.tzinfo else v.replace(tzinfo=timezone.utc).isoformat()
-    return doc
-
-
-def _process_image(raw: bytes, max_dim: int = 1920) -> tuple[bytes, int, int, str]:
-    """Optimise image: resize if bigger than max_dim, keep quality ~88%."""
-    img = Image.open(io.BytesIO(raw))
-    img.load()
-    fmt = (img.format or "JPEG").upper()
-
-    # Handle EXIF orientation
-    try:
-        from PIL import ImageOps
-        img = ImageOps.exif_transpose(img)
-    except Exception:
-        pass
-
-    w, h = img.size
-    scale = min(1.0, max_dim / max(w, h))
-    if scale < 1.0:
-        img = img.resize((int(w * scale), int(h * scale)), Image.LANCZOS)
-        w, h = img.size
-
-    out = io.BytesIO()
-    if fmt in ("JPEG", "JPG"):
-        if img.mode not in ("RGB", "L"):
-            img = img.convert("RGB")
-        img.save(out, "JPEG", quality=88, optimize=True, progressive=True)
-        ext = "jpg"
-        mime = "image/jpeg"
-    elif fmt == "PNG":
-        img.save(out, "PNG", optimize=True)
-        ext = "png"
-        mime = "image/png"
-    elif fmt == "WEBP":
-        img.save(out, "WEBP", quality=88, method=5)
-        ext = "webp"
-        mime = "image/webp"
-    else:
-        if img.mode not in ("RGB", "L"):
-            img = img.convert("RGB")
-        img.save(out, "JPEG", quality=88, optimize=True, progressive=True)
-        ext = "jpg"
-        mime = "image/jpeg"
-
-    return out.getvalue(), w, h, ext + "|" + mime
-
-
-# =========================================================
-# Auth routes
-# =========================================================
+# ============ Auth routes ============
 
 @api.post("/auth/login")
-async def login(payload: LoginPayload, response: Response):
+async def login(payload: LoginIn, response: Response):
     email = payload.email.lower()
-    user = await db.users.find_one({"email": email})
-    if not user or not verify_password(payload.password, user["password_hash"]):
+    u = await db.users.find_one({"email": email})
+    if not u or not verify_pw(payload.password, u["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid email or password")
-    token = create_access_token(user["id"], user["role"], user["email"])
-    response.set_cookie(
-        key="access_token", value=token, httponly=True, secure=False,
-        samesite="lax", max_age=ACCESS_TOKEN_MINUTES * 60, path="/",
-    )
-    return {
-        "token": token,
-        "user": {
-            "id": user["id"], "email": user["email"],
-            "name": user["name"], "role": user["role"],
-        },
-    }
+    tok = make_token(u["id"], u["role"], u["email"])
+    response.set_cookie("access_token", tok, httponly=True, secure=False, samesite="lax",
+                        max_age=ACCESS_TOKEN_MINUTES * 60, path="/")
+    return {"token": tok, "user": {"id": u["id"], "email": u["email"], "name": u["name"], "role": u["role"]}}
 
 
 @api.post("/auth/logout")
@@ -343,40 +205,38 @@ async def logout(response: Response, _: dict = Depends(get_current_user)):
 
 
 @api.get("/auth/me")
-async def me(user: dict = Depends(get_current_user)):
-    return user
+async def me(u: dict = Depends(get_current_user)):
+    return u
 
 
-# =========================================================
-# User management (superadmin)
-# =========================================================
+# ============ Users (owner) ============
 
-@api.get("/admin/users")
-async def list_users(_: dict = Depends(require_superadmin)):
-    users = await db.users.find({}, {"password_hash": 0, "_id": 0}).sort("created_at", 1).to_list(200)
-    return [_clean(u) for u in users]
+@api.get("/users")
+async def list_users(_: dict = Depends(require_owner)):
+    us = await db.users.find({}, {"password_hash": 0, "_id": 0}).sort("created_at", 1).to_list(200)
+    return us
 
 
-@api.post("/admin/users", status_code=201)
-async def create_user(payload: UserCreate, _: dict = Depends(require_superadmin)):
+@api.post("/users", status_code=201)
+async def create_user(payload: UserCreate, _: dict = Depends(require_owner)):
     email = payload.email.lower()
     if await db.users.find_one({"email": email}):
         raise HTTPException(status_code=409, detail="Email already exists")
     doc = {
         "id": str(uuid.uuid4()),
         "email": email,
-        "password_hash": hash_password(payload.password),
+        "password_hash": hash_pw(payload.password),
         "name": payload.name,
         "role": payload.role,
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": iso(datetime.now(timezone.utc)),
     }
     await db.users.insert_one(doc)
     doc.pop("password_hash")
-    return _clean(doc)
+    return clean(doc)
 
 
-@api.delete("/admin/users/{uid}")
-async def delete_user(uid: str, current: dict = Depends(require_superadmin)):
+@api.delete("/users/{uid}")
+async def delete_user(uid: str, current: dict = Depends(require_owner)):
     if uid == current["id"]:
         raise HTTPException(status_code=400, detail="Cannot delete yourself")
     res = await db.users.delete_one({"id": uid})
@@ -385,347 +245,471 @@ async def delete_user(uid: str, current: dict = Depends(require_superadmin)):
     return {"ok": True}
 
 
-# =========================================================
-# Media (upload / list / delete / serve)
-# =========================================================
+# ============ Plans ============
 
-@api.post("/admin/media")
-async def upload_media(file: UploadFile = File(...), _: dict = Depends(require_admin)):
-    if not file.content_type or not file.content_type.startswith("image/"):
-        raise HTTPException(status_code=400, detail="Only image uploads allowed")
-    raw = await file.read()
-    if len(raw) > 15 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Image too large (max 15 MB)")
-    try:
-        data, w, h, ext_mime = _process_image(raw)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid image: {e}")
-    ext, mime = ext_mime.split("|")
-    mid = str(uuid.uuid4())
-    filename = f"{mid}.{ext}"
-    (MEDIA_DIR / filename).write_bytes(data)
-    doc = {
-        "id": mid, "filename": filename, "mime": mime,
-        "size_bytes": len(data), "width": w, "height": h,
-        "url": f"/api/media/{filename}",
-        "original_name": file.filename or "upload",
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    await db.media.insert_one(doc)
-    return _clean(doc)
+@api.get("/plans")
+async def list_plans(_: dict = Depends(get_current_user)):
+    return await db.plans.find({}, {"_id": 0}).sort("duration_days", 1).to_list(100)
 
 
-@api.get("/admin/media")
-async def list_media(_: dict = Depends(require_admin)):
-    docs = await db.media.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
-    return docs
+@api.post("/plans", status_code=201)
+async def create_plan(payload: Plan, _: dict = Depends(get_current_user)):
+    doc = payload.model_dump()
+    doc["id"] = str(uuid.uuid4())
+    await db.plans.insert_one(doc)
+    return clean(doc)
 
 
-@api.delete("/admin/media/{mid}")
-async def delete_media(mid: str, _: dict = Depends(require_admin)):
-    doc = await db.media.find_one({"id": mid})
-    if not doc:
-        raise HTTPException(status_code=404, detail="Not found")
-    fp = MEDIA_DIR / doc["filename"]
-    if fp.exists():
-        try:
-            fp.unlink()
-        except Exception:
-            pass
-    await db.media.delete_one({"id": mid})
-    return {"ok": True}
-
-
-@api.get("/media/{filename}")
-async def serve_media(filename: str):
-    # Guard against path traversal
-    if "/" in filename or ".." in filename:
-        raise HTTPException(status_code=400, detail="Bad filename")
-    fp = MEDIA_DIR / filename
-    if not fp.exists():
-        raise HTTPException(status_code=404, detail="Not found")
-    return FileResponse(fp, headers={"Cache-Control": "public, max-age=86400"})
-
-
-# =========================================================
-# Generic content CRUD factory
-# =========================================================
-
-COLLECTIONS = {
-    "facilities": Facility,
-    "classes": ClassItem,
-    "trainers": Trainer,
-    "tiers": Tier,
-    "testimonials": Testimonial,
-}
-
-
-def _register_content_routes(name: str, Model):
-    coll = db[name]
-
-    @api.get(f"/content/{name}")
-    async def _list_public():
-        docs = await coll.find({}, {"_id": 0}).sort("order", 1).to_list(200)
-        return docs
-
-    @api.post(f"/admin/{name}", status_code=201, dependencies=[Depends(require_admin)])
-    async def _create(payload: Model):
-        doc = payload.model_dump()
-        doc["id"] = doc.get("id") or str(uuid.uuid4())
-        await coll.insert_one(doc)
-        return _clean(doc)
-
-    @api.put(f"/admin/{name}/{{item_id}}", dependencies=[Depends(require_admin)])
-    async def _update(item_id: str, payload: Model):
-        data = payload.model_dump(exclude_unset=False)
-        data["id"] = item_id
-        res = await coll.update_one({"id": item_id}, {"$set": data}, upsert=False)
-        if res.matched_count == 0:
-            raise HTTPException(status_code=404, detail="Not found")
-        doc = await coll.find_one({"id": item_id}, {"_id": 0})
-        return doc
-
-    @api.delete(f"/admin/{name}/{{item_id}}", dependencies=[Depends(require_admin)])
-    async def _delete(item_id: str):
-        res = await coll.delete_one({"id": item_id})
-        if res.deleted_count == 0:
-            raise HTTPException(status_code=404, detail="Not found")
-        return {"ok": True}
-
-
-for _n, _m in COLLECTIONS.items():
-    _register_content_routes(_n, _m)
-
-
-# =========================================================
-# Settings (singleton)
-# =========================================================
-
-async def get_settings_doc() -> dict:
-    doc = await db.settings.find_one({"_id": "site"})
-    if not doc:
-        default = Settings().model_dump()
-        default["_id"] = "site"
-        await db.settings.insert_one(default)
-        doc = default
-    doc.pop("_id", None)
-    return doc
-
-
-@api.get("/content/settings")
-async def get_settings():
-    return await get_settings_doc()
-
-
-@api.put("/admin/settings", dependencies=[Depends(require_admin)])
-async def update_settings(payload: Settings):
+@api.put("/plans/{pid}")
+async def update_plan(pid: str, payload: Plan, _: dict = Depends(get_current_user)):
     data = payload.model_dump()
-    await db.settings.update_one({"_id": "site"}, {"$set": data}, upsert=True)
-    return data
-
-
-# =========================================================
-# Aggregate content for public site
-# =========================================================
-
-@api.get("/content/all")
-async def get_all_content():
-    tasks = {name: db[name].find({}, {"_id": 0}).sort("order", 1).to_list(200)
-             for name in COLLECTIONS.keys()}
-    import asyncio
-    keys = list(tasks.keys())
-    results = await asyncio.gather(*tasks.values())
-    out = dict(zip(keys, results))
-    out["settings"] = await get_settings_doc()
-    return out
-
-
-# =========================================================
-# Inquiry routes (public POST, admin manage)
-# =========================================================
-
-@api.post("/inquiries", status_code=201)
-async def create_inquiry(payload: InquiryCreate):
-    inquiry = Inquiry(**payload.model_dump())
-    doc = inquiry.model_dump()
-    doc["created_at"] = doc["created_at"].isoformat()
-    await db.inquiries.insert_one(doc)
-    doc.pop("_id", None)
-    return doc
-
-
-@api.get("/admin/inquiries")
-async def list_inquiries(_: dict = Depends(require_admin)):
-    docs = await db.inquiries.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
-    return docs
-
-
-@api.patch("/admin/inquiries/{iid}")
-async def update_inquiry(iid: str, payload: InquiryStatus, _: dict = Depends(require_admin)):
-    res = await db.inquiries.update_one({"id": iid}, {"$set": {"status": payload.status}})
+    data["id"] = pid
+    res = await db.plans.update_one({"id": pid}, {"$set": data})
     if res.matched_count == 0:
-        raise HTTPException(status_code=404, detail="Not found")
-    return {"ok": True}
+        raise HTTPException(status_code=404, detail="Plan not found")
+    return clean(await db.plans.find_one({"id": pid}, {"_id": 0}))
 
 
-@api.delete("/admin/inquiries/{iid}")
-async def delete_inquiry(iid: str, _: dict = Depends(require_admin)):
-    res = await db.inquiries.delete_one({"id": iid})
+@api.delete("/plans/{pid}")
+async def delete_plan(pid: str, _: dict = Depends(require_owner)):
+    if await db.members.count_documents({"plan_id": pid}) > 0:
+        raise HTTPException(status_code=400, detail="Plan is in use by members. Deactivate instead.")
+    res = await db.plans.delete_one({"id": pid})
     if res.deleted_count == 0:
-        raise HTTPException(status_code=404, detail="Not found")
+        raise HTTPException(status_code=404, detail="Plan not found")
     return {"ok": True}
 
 
-# =========================================================
-# Root
-# =========================================================
+# ============ Trainers ============
+
+@api.get("/trainers")
+async def list_trainers(_: dict = Depends(get_current_user)):
+    trainers = await db.trainers.find({}, {"_id": 0}).sort("name", 1).to_list(500)
+    # attach assigned members count
+    for t in trainers:
+        t["assigned_count"] = await db.members.count_documents({"trainer_id": t["id"]})
+    return trainers
+
+
+@api.get("/trainers/{tid}/members")
+async def trainer_members(tid: str, _: dict = Depends(get_current_user)):
+    return await db.members.find({"trainer_id": tid}, {"_id": 0}).sort("name", 1).to_list(500)
+
+
+@api.post("/trainers", status_code=201)
+async def create_trainer(payload: Trainer, _: dict = Depends(get_current_user)):
+    doc = payload.model_dump()
+    doc["id"] = str(uuid.uuid4())
+    await db.trainers.insert_one(doc)
+    return clean(doc)
+
+
+@api.put("/trainers/{tid}")
+async def update_trainer(tid: str, payload: Trainer, _: dict = Depends(get_current_user)):
+    data = payload.model_dump()
+    data["id"] = tid
+    res = await db.trainers.update_one({"id": tid}, {"$set": data})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Trainer not found")
+    return clean(await db.trainers.find_one({"id": tid}, {"_id": 0}))
+
+
+@api.delete("/trainers/{tid}")
+async def delete_trainer(tid: str, _: dict = Depends(require_owner)):
+    await db.members.update_many({"trainer_id": tid}, {"$set": {"trainer_id": None}})
+    res = await db.trainers.delete_one({"id": tid})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Trainer not found")
+    return {"ok": True}
+
+
+# ============ Members ============
+
+def _compute_expiry(joining_date_str: str, duration_days: int) -> str:
+    d = datetime.fromisoformat(joining_date_str).date()
+    return (d + timedelta(days=duration_days)).isoformat()
+
+
+@api.get("/members")
+async def list_members(
+    q: Optional[str] = None,
+    status: Optional[Literal["active", "expired", "expiring_soon"]] = None,
+    _: dict = Depends(get_current_user),
+):
+    query = {}
+    if q:
+        query["$or"] = [
+            {"name": {"$regex": q, "$options": "i"}},
+            {"phone": {"$regex": q, "$options": "i"}},
+            {"email": {"$regex": q, "$options": "i"}},
+        ]
+    today = today_utc().isoformat()
+    upcoming = (today_utc() + timedelta(days=7)).isoformat()
+    if status == "active":
+        query["expiry_date"] = {"$gte": today}
+    elif status == "expired":
+        query["expiry_date"] = {"$lt": today}
+    elif status == "expiring_soon":
+        query["expiry_date"] = {"$gte": today, "$lte": upcoming}
+    members = await db.members.find(query, {"_id": 0}).sort("created_at", -1).to_list(2000)
+    return members
+
+
+@api.get("/members/{mid}")
+async def get_member(mid: str, _: dict = Depends(get_current_user)):
+    m = await db.members.find_one({"id": mid}, {"_id": 0})
+    if not m:
+        raise HTTPException(status_code=404, detail="Member not found")
+    return m
+
+
+@api.post("/members", status_code=201)
+async def create_member(payload: MemberIn, _: dict = Depends(get_current_user)):
+    plan = await db.plans.find_one({"id": payload.plan_id}, {"_id": 0})
+    if not plan:
+        raise HTTPException(status_code=400, detail="Plan not found")
+    trainer = None
+    if payload.trainer_id:
+        trainer = await db.trainers.find_one({"id": payload.trainer_id}, {"_id": 0})
+    expiry = _compute_expiry(payload.joining_date, plan["duration_days"])
+    doc = {
+        **payload.model_dump(),
+        "id": str(uuid.uuid4()),
+        "expiry_date": expiry,
+        "plan_name": plan["name"],
+        "trainer_name": trainer["name"] if trainer else None,
+        "created_at": iso(datetime.now(timezone.utc)),
+    }
+    await db.members.insert_one(doc)
+    return clean(doc)
+
+
+@api.put("/members/{mid}")
+async def update_member(mid: str, payload: MemberUpdate, _: dict = Depends(get_current_user)):
+    existing = await db.members.find_one({"id": mid}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Member not found")
+    data = payload.model_dump(exclude_none=True)
+
+    # Recompute expiry if plan or joining_date changes and expiry not explicitly set
+    if ("plan_id" in data or "joining_date" in data) and "expiry_date" not in data:
+        plan_id = data.get("plan_id", existing.get("plan_id"))
+        joining = data.get("joining_date", existing.get("joining_date"))
+        if plan_id and joining:
+            plan = await db.plans.find_one({"id": plan_id}, {"_id": 0})
+            if plan:
+                data["expiry_date"] = _compute_expiry(joining, plan["duration_days"])
+                data["plan_name"] = plan["name"]
+
+    if "trainer_id" in data:
+        if data["trainer_id"]:
+            t = await db.trainers.find_one({"id": data["trainer_id"]}, {"_id": 0})
+            data["trainer_name"] = t["name"] if t else None
+        else:
+            data["trainer_name"] = None
+
+    await db.members.update_one({"id": mid}, {"$set": data})
+    return clean(await db.members.find_one({"id": mid}, {"_id": 0}))
+
+
+@api.delete("/members/{mid}")
+async def delete_member(mid: str, _: dict = Depends(require_owner)):
+    res = await db.members.delete_one({"id": mid})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Member not found")
+    # Cascade — remove their attendance & payments? Keep payments for records, drop attendance.
+    await db.attendance.delete_many({"member_id": mid})
+    return {"ok": True}
+
+
+# ============ Attendance ============
+
+@api.post("/attendance", status_code=201)
+async def check_in(payload: AttendanceIn, _: dict = Depends(get_current_user)):
+    member = await db.members.find_one({"id": payload.member_id}, {"_id": 0})
+    if not member:
+        raise HTTPException(status_code=404, detail="Member not found")
+    today = today_utc().isoformat()
+    # dedupe: one check-in per member per day
+    existing = await db.attendance.find_one({"member_id": payload.member_id, "date": today})
+    if existing:
+        raise HTTPException(status_code=409, detail=f"{member['name']} already checked in today")
+    now = datetime.now(timezone.utc)
+    doc = {
+        "id": str(uuid.uuid4()),
+        "member_id": payload.member_id,
+        "member_name": member["name"],
+        "member_phone": member.get("phone"),
+        "check_in_at": iso(now),
+        "date": today,
+    }
+    await db.attendance.insert_one(doc)
+    return clean(doc)
+
+
+@api.get("/attendance")
+async def list_attendance(
+    date: Optional[str] = None,
+    member_id: Optional[str] = None,
+    limit: int = 200,
+    _: dict = Depends(get_current_user),
+):
+    q = {}
+    if date:
+        q["date"] = date
+    else:
+        q["date"] = today_utc().isoformat()
+    if member_id:
+        q["member_id"] = member_id
+    return await db.attendance.find(q, {"_id": 0}).sort("check_in_at", -1).to_list(limit)
+
+
+@api.get("/attendance/history/{member_id}")
+async def member_attendance(member_id: str, _: dict = Depends(get_current_user)):
+    return await db.attendance.find({"member_id": member_id}, {"_id": 0}).sort("check_in_at", -1).to_list(500)
+
+
+# ============ Payments ============
+
+@api.post("/payments", status_code=201)
+async def create_payment(payload: PaymentIn, _: dict = Depends(get_current_user)):
+    member = await db.members.find_one({"id": payload.member_id}, {"_id": 0})
+    if not member:
+        raise HTTPException(status_code=404, detail="Member not found")
+    plan = await db.plans.find_one({"id": payload.plan_id}, {"_id": 0})
+    if not plan:
+        raise HTTPException(status_code=400, detail="Plan not found")
+
+    # Extend expiry: from max(today, current expiry) + plan.duration_days
+    today = today_utc()
+    curr_expiry_str = member.get("expiry_date")
+    try:
+        curr_expiry = date.fromisoformat(curr_expiry_str) if curr_expiry_str else today
+    except Exception:
+        curr_expiry = today
+    base = max(curr_expiry, today)
+    new_expiry = base + timedelta(days=plan["duration_days"])
+
+    now = datetime.now(timezone.utc)
+    doc = {
+        "id": str(uuid.uuid4()),
+        "member_id": payload.member_id,
+        "member_name": member["name"],
+        "plan_id": payload.plan_id,
+        "plan_name": plan["name"],
+        "amount": float(payload.amount),
+        "method": payload.method,
+        "notes": payload.notes,
+        "paid_at": iso(now),
+        "date": today.isoformat(),
+        "extends_from": base.isoformat(),
+        "extends_to": new_expiry.isoformat(),
+    }
+    await db.payments.insert_one(doc)
+
+    await db.members.update_one(
+        {"id": payload.member_id},
+        {"$set": {
+            "expiry_date": new_expiry.isoformat(),
+            "plan_id": payload.plan_id,
+            "plan_name": plan["name"],
+        }},
+    )
+    return clean(doc)
+
+
+@api.get("/payments")
+async def list_payments(
+    member_id: Optional[str] = None,
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+    limit: int = 500,
+    _: dict = Depends(get_current_user),
+):
+    q = {}
+    if member_id:
+        q["member_id"] = member_id
+    date_q = {}
+    if from_date:
+        date_q["$gte"] = from_date
+    if to_date:
+        date_q["$lte"] = to_date
+    if date_q:
+        q["date"] = date_q
+    return await db.payments.find(q, {"_id": 0}).sort("paid_at", -1).to_list(limit)
+
+
+@api.get("/payments/pending")
+async def pending_payments(_: dict = Depends(get_current_user)):
+    """Members whose plan has expired — treated as pending fees."""
+    today = today_utc().isoformat()
+    members = await db.members.find({"expiry_date": {"$lt": today}}, {"_id": 0}).sort("expiry_date", 1).to_list(2000)
+    return members
+
+
+# ============ Dashboard ============
+
+@api.get("/dashboard/stats")
+async def dashboard(_: dict = Depends(get_current_user)):
+    today = today_utc()
+    today_str = today.isoformat()
+    upcoming_str = (today + timedelta(days=7)).isoformat()
+
+    total_members = await db.members.count_documents({})
+    active_members = await db.members.count_documents({"expiry_date": {"$gte": today_str}})
+    expired_members = await db.members.count_documents({"expiry_date": {"$lt": today_str}})
+    expiring_soon = await db.members.count_documents({"expiry_date": {"$gte": today_str, "$lte": upcoming_str}})
+
+    # Fees this month
+    month_start = today.replace(day=1).isoformat()
+    fees_this_month = 0.0
+    async for p in db.payments.find({"date": {"$gte": month_start}}, {"amount": 1, "_id": 0}):
+        fees_this_month += float(p.get("amount") or 0)
+
+    total_trainers = await db.trainers.count_documents({})
+
+    # Today's check-ins
+    checkins_today = await db.attendance.count_documents({"date": today_str})
+
+    # Recent members (5 latest)
+    recent_members = await db.members.find({}, {"_id": 0}).sort("created_at", -1).limit(5).to_list(5)
+
+    # Expiring in 7 days list
+    expiring_list = await db.members.find(
+        {"expiry_date": {"$gte": today_str, "$lte": upcoming_str}}, {"_id": 0}
+    ).sort("expiry_date", 1).limit(10).to_list(10)
+
+    return {
+        "total_members": total_members,
+        "active_members": active_members,
+        "expired_members": expired_members,
+        "expiring_soon": expiring_soon,
+        "fees_this_month": round(fees_this_month, 2),
+        "total_trainers": total_trainers,
+        "checkins_today": checkins_today,
+        "recent_members": recent_members,
+        "expiring_list": expiring_list,
+    }
+
+
+# ============ Reports ============
+
+@api.get("/reports/active-members")
+async def report_active(_: dict = Depends(get_current_user)):
+    return await db.members.find({"expiry_date": {"$gte": today_utc().isoformat()}}, {"_id": 0}).sort("name", 1).to_list(5000)
+
+
+@api.get("/reports/expiring-members")
+async def report_expiring(days: int = 30, _: dict = Depends(get_current_user)):
+    today = today_utc().isoformat()
+    upto = (today_utc() + timedelta(days=days)).isoformat()
+    return await db.members.find(
+        {"expiry_date": {"$gte": today, "$lte": upto}}, {"_id": 0}
+    ).sort("expiry_date", 1).to_list(5000)
+
+
+@api.get("/reports/monthly-income")
+async def report_monthly(months: int = 6, _: dict = Depends(get_current_user)):
+    # Group payments by month for last `months` months.
+    today = today_utc().replace(day=1)
+    buckets = []
+    for i in range(months - 1, -1, -1):
+        # start of month `i` months ago
+        year = today.year
+        month = today.month - i
+        while month <= 0:
+            month += 12
+            year -= 1
+        start = date(year, month, 1)
+        # end = start of next month
+        nxt_month = month + 1
+        nxt_year = year
+        if nxt_month > 12:
+            nxt_month = 1
+            nxt_year += 1
+        end = date(nxt_year, nxt_month, 1)
+        total = 0.0
+        count = 0
+        async for p in db.payments.find(
+            {"date": {"$gte": start.isoformat(), "$lt": end.isoformat()}},
+            {"amount": 1, "_id": 0},
+        ):
+            total += float(p.get("amount") or 0)
+            count += 1
+        buckets.append({
+            "month": start.strftime("%b %Y"),
+            "month_iso": start.isoformat(),
+            "income": round(total, 2),
+            "payments": count,
+        })
+    return buckets
+
+
+# ============ Root ============
 
 @api.get("/")
 async def root():
-    return {"message": "Iron Vault Gym API", "status": "online"}
+    return {"app": "Iron Fit Gym Management", "status": "online"}
 
 
-# =========================================================
-# Seeding
-# =========================================================
+# ============ Seeding ============
 
-DEFAULT_FACILITIES = [
-    {"name": "Strength Zone",
-     "description": "Rogue racks, calibrated plates, deadlift platforms and Eleiko bars for real lifters.",
-     "image_url": "https://images.unsplash.com/photo-1672344048213-76b6e77304bd?w=1400&q=80&auto=format&fit=crop",
-     "span": "lg:col-span-7 lg:row-span-2", "tall": True, "order": 1},
-    {"name": "Cardio Deck",
-     "description": "Woodway treadmills · Assault bikes · Concept2 rowers.",
-     "image_url": "https://images.unsplash.com/photo-1770513649465-2c60c8039806?w=1000&q=80&auto=format&fit=crop",
-     "span": "lg:col-span-5", "tall": False, "order": 2},
-    {"name": "Class Studio",
-     "description": "HIIT · Boxing · Mobility · Yoga.",
-     "image_url": "https://images.pexels.com/photos/3875503/pexels-photo-3875503.jpeg?auto=compress&cs=tinysrgb&w=1000",
-     "span": "lg:col-span-5", "tall": False, "order": 3},
-    {"name": "Recovery Lounge",
-     "description": "Cold plunge · Sauna · Compression boots · Percussion therapy.",
-     "image_url": "https://images.unsplash.com/photo-1607962837359-5e7e89f86776?w=1400&q=80&auto=format&fit=crop",
-     "span": "lg:col-span-8", "tall": False, "order": 4},
-    {"name": "Locker Rooms",
-     "description": "Private lockers, showers, towel service.",
-     "image_url": "https://images.pexels.com/photos/4162587/pexels-photo-4162587.jpeg?auto=compress&cs=tinysrgb&w=1000",
-     "span": "lg:col-span-4", "tall": False, "order": 5},
-]
-
-DEFAULT_CLASSES = [
-    {"number": "01", "name": "Iron Strength", "schedule": "Mon · Wed · Fri · 06:00", "duration": "60 min", "tag": "Strength", "order": 1},
-    {"number": "02", "name": "Metcon HIIT", "schedule": "Tue · Thu · 07:00", "duration": "45 min", "tag": "Conditioning", "order": 2},
-    {"number": "03", "name": "Boxing Fundamentals", "schedule": "Mon · Thu · 18:30", "duration": "60 min", "tag": "Combat", "order": 3},
-    {"number": "04", "name": "Mobility & Yoga", "schedule": "Wed · Sun · 08:00", "duration": "50 min", "tag": "Recovery", "order": 4},
-    {"number": "05", "name": "Power Sprint", "schedule": "Sat · 09:00", "duration": "40 min", "tag": "Cardio", "order": 5},
-    {"number": "06", "name": "Olympic Lifting", "schedule": "Tue · Sat · 17:00", "duration": "75 min", "tag": "Strength", "order": 6},
-]
-
-DEFAULT_TRAINERS = [
-    {"name": "Marcus Vale", "role": "Head Strength Coach", "credentials": "CSCS · 12 yr",
-     "image_url": "https://images.pexels.com/photos/3912944/pexels-photo-3912944.jpeg?auto=compress&cs=tinysrgb&w=700",
-     "order": 1},
-    {"name": "Ines Kovač", "role": "Conditioning Lead", "credentials": "NASM · 9 yr",
-     "image_url": "https://images.pexels.com/photos/10960029/pexels-photo-10960029.jpeg?auto=compress&cs=tinysrgb&w=700",
-     "order": 2},
-    {"name": "David Otieno", "role": "Boxing & Combat", "credentials": "Pro · 15 yr",
-     "image_url": "https://images.pexels.com/photos/4753996/pexels-photo-4753996.jpeg?auto=compress&cs=tinysrgb&w=700",
-     "order": 3},
-    {"name": "Sana Ahmed", "role": "Mobility & Yoga", "credentials": "E-RYT 500",
-     "image_url": "https://images.pexels.com/photos/3822621/pexels-photo-3822621.jpeg?auto=compress&cs=tinysrgb&w=700",
-     "order": 4},
-]
-
-DEFAULT_TIERS = [
-    {"name": "Essential", "tag": "Solo lifters", "price": "49", "highlight": False, "order": 1,
-     "perks": ["24/7 gym floor access", "All zones + locker rooms", "1 intro coaching session", "App-based workout library"]},
-    {"name": "Elite", "tag": "Most popular", "price": "129", "highlight": True, "order": 2,
-     "perks": ["Everything in Essential", "Unlimited group classes", "Recovery lounge access", "Monthly programming review", "Guest passes (2/mo)"]},
-    {"name": "Signature", "tag": "1-on-1 coaching", "price": "289", "highlight": False, "order": 3,
-     "perks": ["Everything in Elite", "4x personal training / mo", "InBody + biometric tracking", "Custom nutrition plan", "Priority booking"]},
-]
-
-DEFAULT_TESTIMONIALS = [
-    {"quote": "Iron Vault ruined every other gym for me. The coaching is on another level — 6 months in and I hit a 180kg deadlift.",
-     "name": "Priya S.", "role": "Member · 2 yrs", "order": 1},
-    {"quote": "It's a real gym for people who actually train. No selfie stations, no fluff. Just plates, coaches, and pressure.",
-     "name": "Andres L.", "role": "Member · 3 yrs", "order": 2},
-    {"quote": "The recovery lounge alone is worth the membership. Sauna, cold plunge, boots — I've never felt better at 42.",
-     "name": "Meera K.", "role": "Member · 1 yr", "order": 3},
+DEFAULT_PLANS = [
+    {"name": "Monthly", "duration_type": "monthly", "duration_days": 30, "price": 1500, "active": True},
+    {"name": "Quarterly", "duration_type": "quarterly", "duration_days": 90, "price": 4000, "active": True},
+    {"name": "Half-Yearly", "duration_type": "halfyearly", "duration_days": 180, "price": 7000, "active": True},
+    {"name": "Yearly", "duration_type": "yearly", "duration_days": 365, "price": 12000, "active": True},
 ]
 
 
 async def seed_users():
-    """Create superadmin and admin if not exists (idempotent + password refresh)."""
     async def upsert(email_env, pass_env, role, name):
         email = os.environ.get(email_env, "").lower()
-        password = os.environ.get(pass_env, "")
-        if not email or not password:
+        pw = os.environ.get(pass_env, "")
+        if not email or not pw:
             return
         existing = await db.users.find_one({"email": email})
         if not existing:
             await db.users.insert_one({
                 "id": str(uuid.uuid4()),
                 "email": email,
-                "password_hash": hash_password(password),
+                "password_hash": hash_pw(pw),
                 "name": name,
                 "role": role,
-                "created_at": datetime.now(timezone.utc).isoformat(),
+                "created_at": iso(datetime.now(timezone.utc)),
             })
-            log.info(f"Seeded {role} user: {email}")
-        else:
-            # keep password in sync with env if changed
-            if not verify_password(password, existing["password_hash"]):
-                await db.users.update_one(
-                    {"email": email},
-                    {"$set": {"password_hash": hash_password(password), "role": role, "name": name}},
-                )
-                log.info(f"Updated {role} password for {email}")
+            log.info(f"Seeded {role}: {email}")
+        elif not verify_pw(pw, existing["password_hash"]):
+            await db.users.update_one({"email": email}, {"$set": {"password_hash": hash_pw(pw), "role": role, "name": name}})
+            log.info(f"Refreshed {role} password: {email}")
 
-    await upsert("SUPERADMIN_EMAIL", "SUPERADMIN_PASSWORD", "superadmin", "Super Admin")
-    await upsert("ADMIN_EMAIL", "ADMIN_PASSWORD", "admin", "Gym Admin")
+    await upsert("OWNER_EMAIL", "OWNER_PASSWORD", "owner", "Gym Owner")
+    await upsert("RECEPTIONIST_EMAIL", "RECEPTIONIST_PASSWORD", "receptionist", "Front Desk")
 
 
-async def seed_content():
-    """Seed content only if collection empty."""
-    seeds = [
-        ("facilities", DEFAULT_FACILITIES),
-        ("classes", DEFAULT_CLASSES),
-        ("trainers", DEFAULT_TRAINERS),
-        ("tiers", DEFAULT_TIERS),
-        ("testimonials", DEFAULT_TESTIMONIALS),
-    ]
-    for coll_name, docs in seeds:
-        if await db[coll_name].count_documents({}) == 0:
-            enriched = []
-            for d in docs:
-                d = {**d, "id": str(uuid.uuid4())}
-                enriched.append(d)
-            await db[coll_name].insert_many(enriched)
-            log.info(f"Seeded {len(enriched)} items into {coll_name}")
-
-    # settings
-    await get_settings_doc()
+async def seed_plans():
+    if await db.plans.count_documents({}) == 0:
+        docs = [{**p, "id": str(uuid.uuid4())} for p in DEFAULT_PLANS]
+        await db.plans.insert_many(docs)
+        log.info(f"Seeded {len(docs)} plans")
 
 
 @app.on_event("startup")
 async def _startup():
     await db.users.create_index("email", unique=True)
-    for c in COLLECTIONS.keys():
-        await db[c].create_index("order")
+    await db.members.create_index("phone")
+    await db.members.create_index("expiry_date")
+    await db.attendance.create_index([("member_id", 1), ("date", 1)])
+    await db.payments.create_index("date")
     await seed_users()
-    await seed_content()
-    log.info("Startup complete.")
+    await seed_plans()
+    log.info("Startup complete")
 
 
 @app.on_event("shutdown")
 async def _shutdown():
     client.close()
 
-
-# =========================================================
-# Mount router + CORS
-# =========================================================
 
 app.include_router(api)
 app.add_middleware(
