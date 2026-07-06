@@ -10,14 +10,20 @@ ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
 import os
+import io
+import csv
 import uuid
 import logging
+import base64
 from datetime import datetime, timezone, timedelta, date
 from typing import List, Optional, Literal
 
 import bcrypt
 import jwt
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response
+import qrcode
+from PIL import Image
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response, UploadFile, File
+from fastapi.responses import Response as FastResponse, FileResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, ConfigDict, EmailStr
@@ -31,6 +37,9 @@ ACCESS_TOKEN_MINUTES = 60 * 12
 
 client = AsyncIOMotorClient(MONGO_URL)
 db = client[DB_NAME]
+
+MEDIA_DIR = ROOT_DIR / "uploads"
+MEDIA_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="Iron Fit Gym Management API")
 api = APIRouter(prefix="/api")
@@ -174,6 +183,10 @@ class Trainer(BaseModel):
 
 class AttendanceIn(BaseModel):
     member_id: str
+
+
+class QRCheckIn(BaseModel):
+    code: str  # scanned QR content
 
 
 class PaymentIn(BaseModel):
@@ -643,6 +656,237 @@ async def report_monthly(months: int = 6, _: dict = Depends(get_current_user)):
             "payments": count,
         })
     return buckets
+
+
+# ============ CSV Import ============
+
+CSV_FIELDS = [
+    "name", "phone", "emergency_contact", "email", "gender", "dob",
+    "height_cm", "weight_kg", "goal", "joining_date", "plan_name",
+    "trainer_name", "notes",
+]
+
+
+@api.get("/members/import/template")
+async def csv_template(_: dict = Depends(get_current_user)):
+    """Return a sample CSV template."""
+    header = ",".join(CSV_FIELDS)
+    sample = ",".join([
+        "Rahul Sharma", "+919999900001", "+919999900002", "rahul@example.com",
+        "male", "1995-06-14", "175", "72", "Fat loss", "2026-07-01",
+        "Monthly", "", "Prefers evening slot",
+    ])
+    body = header + "\n" + sample + "\n"
+    return FastResponse(
+        content=body,
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=members-template.csv"},
+    )
+
+
+@api.post("/members/import")
+async def import_members(file: UploadFile = File(...), _: dict = Depends(get_current_user)):
+    """Bulk import members from a CSV file."""
+    if not file.filename or not file.filename.lower().endswith(".csv"):
+        raise HTTPException(status_code=400, detail="Please upload a .csv file")
+    raw = await file.read()
+    if len(raw) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File too large (max 5 MB)")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            text = raw.decode("latin-1")
+        except Exception:
+            raise HTTPException(status_code=400, detail="Cannot decode file. Save as UTF-8 CSV.")
+
+    reader = csv.DictReader(io.StringIO(text))
+    plans = {p["name"].lower(): p async for p in db.plans.find({}, {"_id": 0})}
+    trainers = {t["name"].lower(): t async for t in db.trainers.find({}, {"_id": 0})}
+
+    imported = 0
+    errors = []
+    to_insert = []
+    now = iso(datetime.now(timezone.utc))
+
+    for i, row in enumerate(reader, start=2):  # header is row 1
+        try:
+            name = (row.get("name") or "").strip()
+            phone = (row.get("phone") or "").strip()
+            joining = (row.get("joining_date") or "").strip()
+            plan_name = (row.get("plan_name") or "").strip()
+            if not name or not phone or not joining or not plan_name:
+                raise ValueError("name, phone, joining_date and plan_name are required")
+            plan = plans.get(plan_name.lower())
+            if not plan:
+                raise ValueError(f"Plan '{plan_name}' not found")
+            # date validate
+            try:
+                date.fromisoformat(joining)
+            except Exception:
+                raise ValueError(f"joining_date '{joining}' must be YYYY-MM-DD")
+            trainer_name = (row.get("trainer_name") or "").strip()
+            trainer = trainers.get(trainer_name.lower()) if trainer_name else None
+
+            def _num(k):
+                v = (row.get(k) or "").strip()
+                if not v:
+                    return None
+                return float(v)
+
+            doc = {
+                "id": str(uuid.uuid4()),
+                "name": name,
+                "phone": phone,
+                "emergency_contact": (row.get("emergency_contact") or "").strip() or None,
+                "email": (row.get("email") or "").strip() or None,
+                "gender": (row.get("gender") or "").strip().lower() or None,
+                "dob": (row.get("dob") or "").strip() or None,
+                "height_cm": _num("height_cm"),
+                "weight_kg": _num("weight_kg"),
+                "goal": (row.get("goal") or "").strip() or None,
+                "joining_date": joining,
+                "plan_id": plan["id"],
+                "plan_name": plan["name"],
+                "trainer_id": trainer["id"] if trainer else None,
+                "trainer_name": trainer["name"] if trainer else None,
+                "notes": (row.get("notes") or "").strip() or None,
+                "expiry_date": _compute_expiry(joining, plan["duration_days"]),
+                "created_at": now,
+            }
+            to_insert.append(doc)
+        except Exception as e:
+            errors.append({"row": i, "error": str(e)})
+
+    if to_insert:
+        await db.members.insert_many(to_insert)
+        imported = len(to_insert)
+
+    return {"imported": imported, "failed": len(errors), "errors": errors[:50]}
+
+
+# ============ QR check-in ============
+
+@api.get("/members/{mid}/qr")
+async def member_qr(mid: str, _: dict = Depends(get_current_user)):
+    """Return a PNG QR code for the member."""
+    m = await db.members.find_one({"id": mid}, {"_id": 0, "name": 1, "id": 1})
+    if not m:
+        raise HTTPException(status_code=404, detail="Member not found")
+    payload = f"ifit:{mid}"
+    img = qrcode.make(payload, box_size=8, border=2)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return FastResponse(content=buf.getvalue(), media_type="image/png",
+                        headers={"Cache-Control": "public, max-age=600"})
+
+
+@api.post("/attendance/qr", status_code=201)
+async def qr_check_in(payload: QRCheckIn, _: dict = Depends(get_current_user)):
+    code = payload.code.strip()
+    # Accept both "ifit:<id>" and raw id
+    mid = code[5:] if code.startswith("ifit:") else code
+    member = await db.members.find_one({"id": mid}, {"_id": 0})
+    if not member:
+        raise HTTPException(status_code=404, detail="Invalid QR — member not found")
+    today = today_utc().isoformat()
+    existing = await db.attendance.find_one({"member_id": mid, "date": today})
+    if existing:
+        return {"ok": True, "already": True, "member": member}
+    now = datetime.now(timezone.utc)
+    doc = {
+        "id": str(uuid.uuid4()),
+        "member_id": mid,
+        "member_name": member["name"],
+        "member_phone": member.get("phone"),
+        "check_in_at": iso(now),
+        "date": today,
+        "via": "qr",
+    }
+    await db.attendance.insert_one(doc)
+    return {"ok": True, "already": False, "member": member, "check_in": clean(doc)}
+
+
+# ============ Member photo ============
+
+@api.post("/members/{mid}/photo")
+async def upload_photo(mid: str, file: UploadFile = File(...), _: dict = Depends(get_current_user)):
+    m = await db.members.find_one({"id": mid}, {"_id": 0})
+    if not m:
+        raise HTTPException(status_code=404, detail="Member not found")
+    if not file.content_type or not file.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="Please upload an image")
+    raw = await file.read()
+    if len(raw) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Image too large (max 8 MB)")
+    try:
+        img = Image.open(io.BytesIO(raw))
+        img.load()
+        # Handle EXIF orientation
+        try:
+            from PIL import ImageOps
+            img = ImageOps.exif_transpose(img)
+        except Exception:
+            pass
+        # Center-crop to square, resize to 512
+        w, h = img.size
+        side = min(w, h)
+        left = (w - side) // 2
+        top = (h - side) // 2
+        img = img.crop((left, top, left + side, top + side)).resize((512, 512), Image.LANCZOS)
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        # Delete old photo file if any
+        old = m.get("photo_url")
+        if old and old.startswith("/api/uploads/"):
+            oldfp = MEDIA_DIR / old.split("/")[-1]
+            if oldfp.exists():
+                try:
+                    oldfp.unlink()
+                except Exception:
+                    pass
+        fname = f"{uuid.uuid4()}.jpg"
+        (MEDIA_DIR / fname).write_bytes(_to_jpeg(img))
+        url = f"/api/uploads/{fname}"
+        await db.members.update_one({"id": mid}, {"$set": {"photo_url": url}})
+        return {"photo_url": url}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid image: {e}")
+
+
+def _to_jpeg(img: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=88, optimize=True, progressive=True)
+    return buf.getvalue()
+
+
+@api.delete("/members/{mid}/photo")
+async def delete_photo(mid: str, _: dict = Depends(get_current_user)):
+    m = await db.members.find_one({"id": mid}, {"_id": 0})
+    if not m:
+        raise HTTPException(status_code=404, detail="Member not found")
+    old = m.get("photo_url")
+    if old and old.startswith("/api/uploads/"):
+        oldfp = MEDIA_DIR / old.split("/")[-1]
+        if oldfp.exists():
+            try:
+                oldfp.unlink()
+            except Exception:
+                pass
+    await db.members.update_one({"id": mid}, {"$set": {"photo_url": None}})
+    return {"ok": True}
+
+
+@api.get("/uploads/{filename}")
+async def serve_upload(filename: str):
+    if "/" in filename or ".." in filename:
+        raise HTTPException(status_code=400, detail="Bad filename")
+    fp = MEDIA_DIR / filename
+    if not fp.exists():
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(fp, headers={"Cache-Control": "public, max-age=86400"})
 
 
 # ============ Root ============
